@@ -1287,13 +1287,15 @@ function renderBulkPicker(query = '') {
       const text = `${r.selection} ${r.market} ${r.competition}`.toLowerCase();
       return words.every(w => text.includes(w));
     });
-    const shown = found.slice(0, 50);
+    // Like Top Selections, only the top ten are listed. Searching looks through every
+    // selection (listing up to 50 matches), so any of them can still be found.
+    const shown = found.slice(0, words.length ? 50 : 10);
     listEl.innerHTML = shown.length === 0 ? '<p class="chart-empty">No selections match.</p>' : shown.map((r, i) => `
       <div class="top-selection-row top-selection-row-clickable" data-index="${i}" role="button" tabindex="0">
         <div class="top-selection-info"><b>${escapeHtml(r.selection)}</b><span class="chip-market">${selectionContext(r)}</span></div>
         <span class="top-selection-count bulk-count">${plural(r.open + r.settled, 'bet')}<small>${bulkCountBreakdown(r.open, r.settled)}</small></span>
       </div>
-    `).join('') + (found.length > shown.length ? `<p class="chart-empty">Showing the busiest 50 of ${found.length.toLocaleString()}. Search to find others.</p>` : '');
+    `).join('') + (found.length > shown.length ? `<p class="chart-empty">${words.length ? `Showing 50 of ${found.length.toLocaleString()} matches. Add to your search to narrow them down.` : 'Showing the top 10. Search to find others.'}</p>` : '');
     listEl.querySelectorAll('.top-selection-row-clickable').forEach(row => {
       const activate = () => {
         const r = shown[Number(row.dataset.index)];
