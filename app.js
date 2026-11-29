@@ -1257,9 +1257,9 @@ function getUndecidedSelectionList() {
   return [...list.values()].sort((a, b) => b.open - a.open || b.settled - a.settled || a.selection.localeCompare(b.selection));
 }
 
-// e.g. "81 open · 61 lost or Cash Out"
+// e.g. "81 open · 61 Lost or Cash Out"
 function bulkCountBreakdown(open, settled) {
-  return settled ? `${open.toLocaleString()} open · ${settled.toLocaleString()} lost or Cash Out` : `${open.toLocaleString()} open`;
+  return settled ? `${open.toLocaleString()} open · ${settled.toLocaleString()} Lost or Cash Out` : `${open.toLocaleString()} open`;
 }
 
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
@@ -1340,7 +1340,7 @@ function renderBulkOutcome(key, query = '') {
       </select>
     </label>
     ${settledCount ? `<label class="bulk-check"><input type="checkbox" id="bulk-include-settled" checked>
-      Also settle it on the ${plural(settledCount, 'bet')} already lost or Cashed Out (they keep their status and return)</label>` : ''}
+      Also mark it on ${plural(settledCount, 'Lost or Cash Out bet')} (their status and return don't change)</label>` : ''}
     <div id="bulk-preview"></div>
     <div class="import-actions">
       <button type="button" class="btn btn-ghost" id="bulk-cancel">Cancel</button>
@@ -1373,7 +1373,7 @@ function renderBulkOutcome(key, query = '') {
     if (s.loses) lines.push(`<b>${s.loses.toLocaleString()}</b> will be settled as <b>Lost</b>`);
     if (s.staysOpen) lines.push(`<b>${s.staysOpen.toLocaleString()}</b> will stay open, with other selections still to be decided`);
     if (s.needsSettle) lines.push(`<b>${s.needsSettle.toLocaleString()}</b> will have every selection decided but not all won (e.g. each-way places). They stay open for you to enter the return with Settle`);
-    if (s.recordOnly) lines.push(`<b>${s.recordOnly.toLocaleString()}</b> already lost or Cash Out ${s.recordOnly === 1 ? 'bet' : 'bets'} will have the selection settled, keeping ${s.recordOnly === 1 ? 'its' : 'their'} status and return`);
+    if (s.recordOnly) lines.push(`<b>${s.recordOnly.toLocaleString()}</b> already Lost or Cash Out ${s.recordOnly === 1 ? 'bet' : 'bets'} will have the selection settled, keeping ${s.recordOnly === 1 ? 'its' : 'their'} status and return`);
     if (s.unknownPlaces) lines.push(`<b>${s.unknownPlaces.toLocaleString()}</b> each-way ${s.unknownPlaces === 1 ? 'bet has' : 'bets have'} no number of places recorded, so ${s.unknownPlaces === 1 ? 'it' : 'they'} won't be changed`);
     preview.innerHTML = `<p class="bulk-preview-title">What will happen</p><ul class="import-summary">${lines.map(l => `<li>${l}</li>`).join('') || '<li>Nothing to change.</li>'}</ul>`;
   };
