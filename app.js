@@ -1275,7 +1275,7 @@ function renderBulkPicker(query = '') {
     return;
   }
   body.innerHTML = `
-    <p class="hedge-note">Choose the selection that has a result. You'll see exactly what will change before anything is saved.</p>
+    <p class="hedge-note">Choose the selection that has a result. It will automatically settle all bets with this selection. You will see what will change before it is saved.</p>
     <input type="text" id="bulk-search" class="hedging-search" placeholder="Search by selection, market or competition..." autocomplete="off">
     <div id="bulk-list"></div>
   `;
