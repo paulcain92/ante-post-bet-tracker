@@ -920,3 +920,5 @@ h3 { font-size: var(--fs-base); margin: 14px 0 8px; color: var(--text-muted); te
 .bulk-check { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; font-size: var(--fs-sm); color: var(--text-muted); cursor: pointer; }
 .bulk-preview-title { margin: 16px 0 6px; font-size: var(--fs-base); font-weight: 600; }
 .bulk-shortcut { display: flex; justify-content: flex-end; padding: 10px 0; }
+.bulk-count { display: flex; flex-direction: column; align-items: flex-end; }
+.bulk-count small { font-size: var(--fs-2xs); font-weight: 500; }

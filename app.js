@@ -1237,10 +1237,11 @@ function planSelectionSettle(key, outcome, position, includeSettled) {
   return { updates, stats };
 }
 
-// Every selection still waiting for a result in an open bet, busiest first.
+// Every selection still waiting to be marked — in open bets, and in lost or Cash Out bets where
+// it can still be recorded — with a count of each. Those in the most open bets come first.
 function getUndecidedSelectionList() {
   const list = new Map();
-  bets.filter(b => b.status === 'open').forEach(b => {
+  bets.filter(b => b.status === 'open' || b.status === 'lost' || b.status === 'cash-out').forEach(b => {
     const counted = new Set();
     (b.selections || []).forEach(s => {
       if (!isUndecidedSelection(s)) return;
@@ -1248,11 +1249,17 @@ function getUndecidedSelectionList() {
       const id = JSON.stringify(key);
       if (counted.has(id)) return;
       counted.add(id);
-      if (!list.has(id)) list.set(id, { ...key, count: 0 });
-      list.get(id).count++;
+      if (!list.has(id)) list.set(id, { ...key, open: 0, settled: 0 });
+      if (b.status === 'open') list.get(id).open++;
+      else list.get(id).settled++;
     });
   });
-  return [...list.values()].sort((a, b) => b.count - a.count || a.selection.localeCompare(b.selection));
+  return [...list.values()].sort((a, b) => b.open - a.open || b.settled - a.settled || a.selection.localeCompare(b.selection));
+}
+
+// e.g. "81 open · 61 lost or Cash Out"
+function bulkCountBreakdown(open, settled) {
+  return settled ? `${open.toLocaleString()} open · ${settled.toLocaleString()} lost or Cash Out` : `${open.toLocaleString()} open`;
 }
 
 const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
@@ -1264,7 +1271,7 @@ function renderBulkPicker(query = '') {
   const body = document.getElementById('bulk-body');
   const all = getUndecidedSelectionList();
   if (all.length === 0) {
-    body.innerHTML = '<p class="chart-empty">No open selections to settle.</p>';
+    body.innerHTML = '<p class="chart-empty">No selections left to settle.</p>';
     return;
   }
   body.innerHTML = `
@@ -1281,10 +1288,10 @@ function renderBulkPicker(query = '') {
       return words.every(w => text.includes(w));
     });
     const shown = found.slice(0, 50);
-    listEl.innerHTML = shown.length === 0 ? '<p class="chart-empty">No open selections match.</p>' : shown.map((r, i) => `
+    listEl.innerHTML = shown.length === 0 ? '<p class="chart-empty">No selections match.</p>' : shown.map((r, i) => `
       <div class="top-selection-row top-selection-row-clickable" data-index="${i}" role="button" tabindex="0">
         <div class="top-selection-info"><b>${escapeHtml(r.selection)}</b><span class="chip-market">${selectionContext(r)}</span></div>
-        <span class="top-selection-count">${plural(r.count, 'bet')}</span>
+        <span class="top-selection-count bulk-count">${plural(r.open + r.settled, 'bet')}<small>${bulkCountBreakdown(r.open, r.settled)}</small></span>
       </div>
     `).join('') + (found.length > shown.length ? `<p class="chart-empty">Showing the busiest 50 of ${found.length.toLocaleString()}. Search to find others.</p>` : '');
     listEl.querySelectorAll('.top-selection-row-clickable').forEach(row => {
@@ -1318,7 +1325,7 @@ function renderBulkOutcome(key, query = '') {
     <div class="hedge-selection-head">
       <b>${escapeHtml(key.selection)}</b>
       <span>${selectionContext(key)}</span>
-      <span>${plural(openCount, 'open bet')}</span>
+      <span>${plural(openCount + settledCount, 'bet')}: ${bulkCountBreakdown(openCount, settledCount)}</span>
     </div>
     <p class="bulk-question">What was the result?</p>
     <div class="settle-options bulk-options">
@@ -1333,7 +1340,7 @@ function renderBulkOutcome(key, query = '') {
       </select>
     </label>
     ${settledCount ? `<label class="bulk-check"><input type="checkbox" id="bulk-include-settled" checked>
-      Also mark it on ${plural(settledCount, 'lost or Cash Out bet')} (their status and return don't change)</label>` : ''}
+      Also settle it on the ${plural(settledCount, 'bet')} already lost or Cashed Out (they keep their status and return)</label>` : ''}
     <div id="bulk-preview"></div>
     <div class="import-actions">
       <button type="button" class="btn btn-ghost" id="bulk-cancel">Cancel</button>
@@ -1366,7 +1373,7 @@ function renderBulkOutcome(key, query = '') {
     if (s.loses) lines.push(`<b>${s.loses.toLocaleString()}</b> will be settled as <b>Lost</b>`);
     if (s.staysOpen) lines.push(`<b>${s.staysOpen.toLocaleString()}</b> will stay open, with other selections still to be decided`);
     if (s.needsSettle) lines.push(`<b>${s.needsSettle.toLocaleString()}</b> will have every selection decided but not all won (e.g. each-way places). They stay open for you to enter the return with Settle`);
-    if (s.recordOnly) lines.push(`<b>${s.recordOnly.toLocaleString()}</b> lost or Cash Out ${s.recordOnly === 1 ? 'bet' : 'bets'} will just have the selection marked`);
+    if (s.recordOnly) lines.push(`<b>${s.recordOnly.toLocaleString()}</b> already lost or Cash Out ${s.recordOnly === 1 ? 'bet' : 'bets'} will have the selection settled, keeping ${s.recordOnly === 1 ? 'its' : 'their'} status and return`);
     if (s.unknownPlaces) lines.push(`<b>${s.unknownPlaces.toLocaleString()}</b> each-way ${s.unknownPlaces === 1 ? 'bet has' : 'bets have'} no number of places recorded, so ${s.unknownPlaces === 1 ? 'it' : 'they'} won't be changed`);
     preview.innerHTML = `<p class="bulk-preview-title">What will happen</p><ul class="import-summary">${lines.map(l => `<li>${l}</li>`).join('') || '<li>Nothing to change.</li>'}</ul>`;
   };
