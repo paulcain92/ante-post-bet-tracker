@@ -904,3 +904,19 @@ h3 { font-size: var(--fs-base); margin: 14px 0 8px; color: var(--text-muted); te
 @media (prefers-reduced-motion: reduce) {
   .undo-toast-in { animation: none; }
 }
+
+/* ---------- Settle a selection across every bet ---------- */
+.bulk-question { margin: 12px 0 8px; font-size: var(--fs-base); font-weight: 600; }
+.bulk-options button { padding: 10px 6px; font-size: var(--fs-base); }
+.bulk-position { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: var(--fs-sm); color: var(--text-muted); }
+.bulk-position select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+.bulk-check { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; font-size: var(--fs-sm); color: var(--text-muted); cursor: pointer; }
+.bulk-preview-title { margin: 16px 0 6px; font-size: var(--fs-base); font-weight: 600; }
+.bulk-shortcut { display: flex; justify-content: flex-end; padding: 10px 0; }

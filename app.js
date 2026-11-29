@@ -719,7 +719,7 @@ function getTopOpenSelections(limit) {
   const counts = {};
   bets.filter(b => b.status === 'open').forEach(b => {
     (b.selections || []).forEach(s => {
-      if (s.void || !s.selection) return;
+      if (!isUndecidedSelection(s)) return; // already won/placed/lost legs are no longer open
       const key = `${s.selection}|||${s.market}|||${s.competition}`;
       if (!counts[key]) counts[key] = { selection: s.selection, market: s.market, competition: s.competition, count: 0, priceSum: 0, priced: 0 };
       const row = counts[key];
@@ -741,7 +741,7 @@ function getTopOpenSelections(limit) {
 
 function getOpenBetsForSelection(selection, market, competition) {
   return bets.filter(b => b.status === 'open' && (b.selections || []).some(s =>
-    !s.void && s.selection === selection && s.market === market && s.competition === competition
+    isUndecidedSelection(s) && s.selection === selection && s.market === market && s.competition === competition
   ));
 }
 
@@ -791,10 +791,14 @@ function renderTopSelectionsDrilldown(selection, market, competition) {
   document.getElementById('btn-top-selections-back').hidden = false;
   document.getElementById('top-selections-title').textContent = selection;
   const matches = getOpenBetsForSelection(selection, market, competition);
-  renderDrilldownBets(document.getElementById('top-selections-list'), matches, (bet) => {
+  const container = document.getElementById('top-selections-list');
+  renderDrilldownBets(container, matches, (bet) => {
     document.getElementById('top-selections-backdrop').hidden = true;
     openModal(bet, { fromTopSelections: { selection, market, competition } });
   });
+  if (matches.length) {
+    addSettleSelectionShortcut(container, { selection, market: market || '', competition: competition || '' }, 'top-selections-backdrop');
+  }
 }
 
 // Shared by Top Selections and Hedging: lists the given bets as rows that expand to show the
@@ -1143,6 +1147,7 @@ function renderHedgingSelectionBets(competition, market, selection) {
     document.getElementById('hedging-backdrop').hidden = true;
     openModal(bet, { fromHedging: { competition, market, selection } });
   });
+  addSettleSelectionShortcut(list, { selection, market, competition }, 'hedging-backdrop');
 }
 
 function openHedgingModal() {
@@ -1152,6 +1157,269 @@ function openHedgingModal() {
   renderHedgingMarketList();
   document.getElementById('hedging-backdrop').hidden = false;
 }
+
+// ---------- Settle a selection across every bet ----------
+
+// When a selection's market is decided, mark it once and every bet that includes it is updated
+// (and settled where that decides the whole bet), instead of ticking each card by hand.
+
+// A single lost leg kills the whole accumulator; every leg won means it has won outright.
+// Only open bets are ever settled — ticks on lost or cashed-out bets are record-keeping and
+// must never change their status or return. Shared by the tick circles and bulk settling.
+function autoSettleFromResults(bet) {
+  if (bet.status !== 'open') return;
+  if (bet.selections.some(s => s.result === 'lost')) {
+    bet.status = 'lost';
+    if (bet.actualReturn === null || bet.actualReturn === undefined) bet.actualReturn = 0;
+  } else if (bet.selections.every(s => s.result === 'won')) {
+    bet.status = 'won';
+    bet.actualReturn = bet.potentialReturn;
+  }
+}
+
+function isSameSelection(s, key) {
+  return s.selection === key.selection && (s.market || '') === key.market && (s.competition || '') === key.competition;
+}
+
+// What "placed" means depends on each bet's own terms: finishing 4th is a place on a 4-places
+// bet but a loser on a 3-places one, and on any win-only bet it's simply a loser. Returns null
+// when an each-way bet has no number of places recorded, so it can't be decided here.
+function legResultFor(bet, sel, outcome, position) {
+  if (outcome !== 'placed') return outcome;
+  if (bet.betType !== 'each-way' || isWinOnlyFraction(sel.ewFraction)) return 'lost';
+  if (!Number(sel.ewPlaces)) return null;
+  return position <= Number(sel.ewPlaces) ? 'placed' : 'lost';
+}
+
+// Works out every change without touching the saved bets, so the window can show exactly what
+// will happen before anything is applied.
+function planSelectionSettle(key, outcome, position, includeSettled) {
+  const updates = new Map();
+  const stats = { ticked: 0, wins: 0, winReturn: 0, winsWithoutReturn: 0, loses: 0, staysOpen: 0, needsSettle: 0, recordOnly: 0, unknownPlaces: 0, legs: { won: 0, placed: 0, lost: 0 } };
+  bets.forEach(bet => {
+    const isOpen = bet.status === 'open';
+    if (!isOpen && !(includeSettled && (bet.status === 'lost' || bet.status === 'cash-out'))) return;
+    if (!(bet.selections || []).some(s => isUndecidedSelection(s) && isSameSelection(s, key))) return;
+    const copy = JSON.parse(JSON.stringify(bet));
+    let changed = null;
+    let unknown = false;
+    copy.selections.forEach(s => {
+      if (!isUndecidedSelection(s) || !isSameSelection(s, key)) return;
+      const result = legResultFor(copy, s, outcome, position);
+      if (result === null) { unknown = true; return; }
+      s.result = result;
+      changed = result;
+    });
+    if (unknown) stats.unknownPlaces++;
+    if (!changed) return;
+    stats.ticked++;
+    stats.legs[changed]++;
+    if (!isOpen) {
+      stats.recordOnly++;
+    } else {
+      autoSettleFromResults(copy);
+      if (copy.status === 'won') {
+        stats.wins++;
+        if (copy.actualReturn === null || copy.actualReturn === undefined) stats.winsWithoutReturn++;
+        else stats.winReturn += Number(copy.actualReturn);
+      } else if (copy.status === 'lost') {
+        stats.loses++;
+      } else if (copy.selections.some(s => isUndecidedSelection(s))) {
+        stats.staysOpen++;
+      } else {
+        // Everything is decided but not every leg won (e.g. an each-way place, or a void leg),
+        // so the return can't be assumed.
+        stats.needsSettle++;
+      }
+    }
+    updates.set(bet.id, copy);
+  });
+  return { updates, stats };
+}
+
+// Every selection still waiting for a result in an open bet, busiest first.
+function getUndecidedSelectionList() {
+  const list = new Map();
+  bets.filter(b => b.status === 'open').forEach(b => {
+    const counted = new Set();
+    (b.selections || []).forEach(s => {
+      if (!isUndecidedSelection(s)) return;
+      const key = { selection: s.selection, market: s.market || '', competition: s.competition || '' };
+      const id = JSON.stringify(key);
+      if (counted.has(id)) return;
+      counted.add(id);
+      if (!list.has(id)) list.set(id, { ...key, count: 0 });
+      list.get(id).count++;
+    });
+  });
+  return [...list.values()].sort((a, b) => b.count - a.count || a.selection.localeCompare(b.selection));
+}
+
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+const selectionContext = (key) => [key.market, key.competition].filter(Boolean).map(escapeHtml).join(' · ');
+
+function renderBulkPicker(query = '') {
+  document.getElementById('bulk-title').textContent = 'Settle a selection';
+  document.getElementById('btn-bulk-back').hidden = true;
+  const body = document.getElementById('bulk-body');
+  const all = getUndecidedSelectionList();
+  if (all.length === 0) {
+    body.innerHTML = '<p class="chart-empty">No open selections to settle.</p>';
+    return;
+  }
+  body.innerHTML = `
+    <p class="hedge-note">Choose the selection that has a result. You'll see exactly what will change before anything is saved.</p>
+    <input type="text" id="bulk-search" class="hedging-search" placeholder="Search by selection, market or competition..." autocomplete="off">
+    <div id="bulk-list"></div>
+  `;
+  const input = document.getElementById('bulk-search');
+  const listEl = document.getElementById('bulk-list');
+  const fill = () => {
+    const words = input.value.trim().toLowerCase().split(/[\s,]+/).filter(Boolean);
+    const found = all.filter(r => {
+      const text = `${r.selection} ${r.market} ${r.competition}`.toLowerCase();
+      return words.every(w => text.includes(w));
+    });
+    const shown = found.slice(0, 50);
+    listEl.innerHTML = shown.length === 0 ? '<p class="chart-empty">No open selections match.</p>' : shown.map((r, i) => `
+      <div class="top-selection-row top-selection-row-clickable" data-index="${i}" role="button" tabindex="0">
+        <div class="top-selection-info"><b>${escapeHtml(r.selection)}</b><span class="chip-market">${selectionContext(r)}</span></div>
+        <span class="top-selection-count">${plural(r.count, 'bet')}</span>
+      </div>
+    `).join('') + (found.length > shown.length ? `<p class="chart-empty">Showing the busiest 50 of ${found.length.toLocaleString()}. Search to find others.</p>` : '');
+    listEl.querySelectorAll('.top-selection-row-clickable').forEach(row => {
+      const activate = () => {
+        const r = shown[Number(row.dataset.index)];
+        renderBulkOutcome({ selection: r.selection, market: r.market, competition: r.competition }, input.value);
+      };
+      row.addEventListener('click', activate);
+      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } });
+    });
+  };
+  input.value = query;
+  input.addEventListener('input', fill);
+  fill();
+  input.focus();
+}
+
+function renderBulkOutcome(key, query = '') {
+  document.getElementById('bulk-title').textContent = 'Settle a selection';
+  const back = document.getElementById('btn-bulk-back');
+  back.hidden = false;
+  back.onclick = () => renderBulkPicker(query);
+
+  const countWith = (statuses) => bets.filter(b => statuses.includes(b.status)
+    && (b.selections || []).some(s => isUndecidedSelection(s) && isSameSelection(s, key))).length;
+  const openCount = countWith(['open']);
+  const settledCount = countWith(['lost', 'cash-out']);
+
+  const body = document.getElementById('bulk-body');
+  body.innerHTML = `
+    <div class="hedge-selection-head">
+      <b>${escapeHtml(key.selection)}</b>
+      <span>${selectionContext(key)}</span>
+      <span>${plural(openCount, 'open bet')}</span>
+    </div>
+    <p class="bulk-question">What was the result?</p>
+    <div class="settle-options bulk-options">
+      <button type="button" data-outcome="won">Won</button>
+      <button type="button" data-outcome="placed">Placed</button>
+      <button type="button" data-outcome="lost">Lost</button>
+    </div>
+    <label class="bulk-position" hidden>Finishing position
+      <select id="bulk-position">
+        <option value="">Choose...</option>
+        ${[2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}">${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}</option>`).join('')}
+      </select>
+    </label>
+    ${settledCount ? `<label class="bulk-check"><input type="checkbox" id="bulk-include-settled" checked>
+      Also mark it on ${plural(settledCount, 'lost or Cash Out bet')} (their status and return don't change)</label>` : ''}
+    <div id="bulk-preview"></div>
+    <div class="import-actions">
+      <button type="button" class="btn btn-ghost" id="bulk-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="bulk-apply" disabled>Apply</button>
+    </div>
+  `;
+
+  let outcome = null;
+  const positionWrap = body.querySelector('.bulk-position');
+  const positionSelect = document.getElementById('bulk-position');
+  const includeBox = document.getElementById('bulk-include-settled');
+  const preview = document.getElementById('bulk-preview');
+  const applyBtn = document.getElementById('bulk-apply');
+
+  const currentPlan = () => {
+    if (!outcome || (outcome === 'placed' && !positionSelect.value)) return null;
+    return planSelectionSettle(key, outcome, Number(positionSelect.value), !!includeBox?.checked);
+  };
+
+  const update = () => {
+    positionWrap.hidden = outcome !== 'placed';
+    const plan = currentPlan();
+    applyBtn.disabled = !plan || plan.stats.ticked === 0;
+    applyBtn.textContent = plan && plan.stats.ticked ? `Apply to ${plural(plan.stats.ticked, 'bet')}` : 'Apply';
+    if (!plan) { preview.innerHTML = ''; return; }
+    const s = plan.stats;
+    const lines = [];
+    if (outcome === 'placed') lines.push(`Marked <b>placed</b> on ${plural(s.legs.placed, 'bet')} and <b>lost</b> on ${plural(s.legs.lost, 'bet')} (based on each bet's own places)`);
+    if (s.wins) lines.push(`<b>${s.wins.toLocaleString()}</b> will be settled as <b>Won</b>, returning ${moneyWithCommas(s.winReturn)} in total${s.winsWithoutReturn ? ` (${s.winsWithoutReturn} have no potential return recorded)` : ''}`);
+    if (s.loses) lines.push(`<b>${s.loses.toLocaleString()}</b> will be settled as <b>Lost</b>`);
+    if (s.staysOpen) lines.push(`<b>${s.staysOpen.toLocaleString()}</b> will stay open, with other selections still to be decided`);
+    if (s.needsSettle) lines.push(`<b>${s.needsSettle.toLocaleString()}</b> will have every selection decided but not all won (e.g. each-way places). They stay open for you to enter the return with Settle`);
+    if (s.recordOnly) lines.push(`<b>${s.recordOnly.toLocaleString()}</b> lost or Cash Out ${s.recordOnly === 1 ? 'bet' : 'bets'} will just have the selection marked`);
+    if (s.unknownPlaces) lines.push(`<b>${s.unknownPlaces.toLocaleString()}</b> each-way ${s.unknownPlaces === 1 ? 'bet has' : 'bets have'} no number of places recorded, so ${s.unknownPlaces === 1 ? 'it' : 'they'} won't be changed`);
+    preview.innerHTML = `<p class="bulk-preview-title">What will happen</p><ul class="import-summary">${lines.map(l => `<li>${l}</li>`).join('') || '<li>Nothing to change.</li>'}</ul>`;
+  };
+
+  body.querySelectorAll('.bulk-options button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      outcome = btn.dataset.outcome;
+      body.querySelectorAll('.bulk-options button').forEach(b => b.classList.toggle('active', b === btn));
+      update();
+    });
+  });
+  positionSelect.addEventListener('change', update);
+  includeBox?.addEventListener('change', update);
+  document.getElementById('bulk-cancel').addEventListener('click', closeBulkModal);
+
+  applyBtn.addEventListener('click', () => {
+    const plan = currentPlan();
+    if (!plan || !plan.stats.ticked) return;
+    const snapshot = JSON.stringify(bets);
+    bets = bets.map(b => plan.updates.get(b.id) || b);
+    saveBets();
+    closeBulkModal();
+    render();
+    const s = plan.stats;
+    const settledBits = [s.wins ? `${s.wins} won` : '', s.loses ? `${s.loses} lost` : ''].filter(Boolean).join(', ');
+    showUndoToast(`${key.selection} marked on ${plural(s.ticked, 'bet')}${settledBits ? ` (settled: ${settledBits})` : ''}.`, snapshot);
+  });
+}
+
+function openBulkModal(key) {
+  document.getElementById('bulk-backdrop').hidden = false;
+  if (key) renderBulkOutcome(key);
+  else renderBulkPicker();
+}
+
+function closeBulkModal() {
+  document.getElementById('bulk-backdrop').hidden = true;
+}
+
+// The shortcut shown above a selection's accumulators in Top Selections and Hedging.
+function addSettleSelectionShortcut(container, key, fromBackdropId) {
+  const bar = document.createElement('div');
+  bar.className = 'bulk-shortcut';
+  bar.innerHTML = '<button type="button" class="btn btn-primary">Settle this selection in all bets</button>';
+  bar.querySelector('button').addEventListener('click', () => {
+    document.getElementById(fromBackdropId).hidden = true;
+    openBulkModal(key);
+  });
+  container.prepend(bar);
+}
+
+document.getElementById('btn-bulk').addEventListener('click', () => openBulkModal());
+document.getElementById('btn-close-bulk').addEventListener('click', closeBulkModal);
 
 function moneyWithCommas(n) {
   if (n === null || n === undefined || n === '' || isNaN(n)) return '—';
@@ -1483,28 +1751,13 @@ function renderBetsList() {
       const wasLost = sel.result === 'lost';
       sel.result = states[nextIndex];
 
-      // A single lost leg kills the whole accumulator outright, so settle the bet as lost the
-      // moment any selection is ticked lost — same idea as the all-won case below, just the
-      // opposite outcome. Checked first since one lost leg overrides any other result.
-      // Only open bets get auto-settled — ticking a lost bet's other selections is just
-      // record-keeping and must never change its status or return.
       if (targetBet.status === 'lost' && wasLost && !targetBet.selections.some(s => s.result === 'lost')) {
         // The lost selection has been un-ticked and no other leg is lost, so the bet is no longer
         // dead — put it back to open and clear the 0 return that settling as lost gave it.
         targetBet.status = 'open';
         if (Number(targetBet.actualReturn) === 0) targetBet.actualReturn = null;
-      } else if (targetBet.status !== 'open') {
-        // leave status and return as they are
-      } else if (targetBet.selections.some(s => s.result === 'lost')) {
-        targetBet.status = 'lost';
-        if (targetBet.actualReturn === null || targetBet.actualReturn === undefined) {
-          targetBet.actualReturn = 0;
-        }
-      } else if (targetBet.selections.every(s => s.result === 'won')) {
-        // If every selection has now been ticked won, the bet itself has won outright —
-        // settle it automatically so it moves under the right status filter straight away.
-        targetBet.status = 'won';
-        targetBet.actualReturn = targetBet.potentialReturn;
+      } else {
+        autoSettleFromResults(targetBet);
       }
 
       saveBets();
@@ -2626,6 +2879,7 @@ document.getElementById('import-file').addEventListener('change', (e) => {
 
 // Checked in this order, so Escape always closes whichever window is on top.
 const CLOSABLE_WINDOWS = [
+  { backdrop: 'bulk-backdrop', close: () => closeBulkModal() },
   { backdrop: 'import-backdrop', close: () => { document.getElementById('import-backdrop').hidden = true; } },
   { backdrop: 'modal-backdrop', close: () => closeModalWithConfirm() },
   { backdrop: 'hedging-backdrop', close: () => { document.getElementById('hedging-backdrop').hidden = true; } },
