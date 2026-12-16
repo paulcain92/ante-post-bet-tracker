@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <filter id="t" color-interpolation-filters="sRGB">
+    <feColorMatrix type="matrix" values="0.119 0.4 0.0404 0 0.30  0.0255 0.0858 0.00866 0 0.03  0.0255 0.0858 0.00866 0 0.03  0 0 0 1 0"/>
+  </filter>
+  <text x="50" y="82" font-size="88" text-anchor="middle" filter="url(#t)">⚽</text>
+</svg>
